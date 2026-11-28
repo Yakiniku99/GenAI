@@ -263,14 +263,19 @@ def build_instrument(cfg: dict, events_by_series: dict[str, list[dict]], quotes:
     gauge = quotes.get(cfg["gauge"]) if cfg["gauge"] else None
     limit = (now + timedelta(days=HORIZON_DAYS)).isoformat()[:19]
     points: list[dict] = []
+    listed = 0   # open contracts in range, whether or not their quotes were usable
     for series, kind in cfg["series"]:
         for e in events_by_series.get(series, []):
             when = e.get("strike_date") or ""
             if not when or when[:19] < now.isoformat()[:19] or when[:19] > limit:
                 continue
+            listed += 1
             dist = event_distribution(e)
             if dist and dist["p90"] > dist["p10"]:   # equal quantiles: the strikes are too coarse to say anything
-                points.append(_point(e, kind, dist, spot["price"] if spot else None, now))
+                pt = _point(e, kind, dist, spot["price"] if spot else None, now)
+                if kind == "hourly" and pt["low_confidence"]:
+                    continue   # an hour-ahead ladder with few tight strikes says nothing useful
+                points.append(pt)
     points.sort(key=lambda p: p["close"])
     hourly = 0
     kept = []
@@ -285,7 +290,11 @@ def build_instrument(cfg: dict, events_by_series: dict[str, list[dict]], quotes:
          "stale": gauge["stale"], "change_pct": gauge["change_pct"]} if gauge else None
     return {"key": cfg["key"], "label": cfg["label"], "group": cfg["group"], "symbol": cfg["symbol"],
             "decimals": cfg["decimals"], "unit": cfg["unit"], "spot": spot, "gauge": g,
-            "implied_vol": implied_vol(kept, g), "points": kept}
+            "implied_vol": implied_vol(kept, g), "points": kept, "listed": listed,
+            "why_empty": None if kept else (
+                "Kalshi has no open contracts on this right now." if not listed else
+                "Kalshi lists contracts, but no strikes are quoted tightly enough (spreads of 10¢ or less) to read a "
+                "distribution. This is common outside trading hours.")}
 
 
 def build_markets(client, now: datetime | None = None, workers: int = 6, fetch=_yahoo) -> dict:
@@ -310,12 +319,12 @@ def build_markets(client, now: datetime | None = None, workers: int = 6, fetch=_
     quotes, qerrs = fetch_quotes(symbols, now, fetch)
     errors += qerrs
     items = [build_instrument(c, events_by_series, quotes, now) for c in INSTRUMENTS]
-    items = [i for i in items if i["points"]]
     return {
         "as_of": now.isoformat(),
         "price_source": "Yahoo Finance",
         "instruments": items,
         "listed": len(INSTRUMENTS),
-        "stale": sum(1 for i in items if i["spot"] and i["spot"]["stale"]),
+        "with_data": sum(1 for i in items if i["points"]),
+        "stale": sum(1 for i in items if i["points"] and i["spot"] and i["spot"]["stale"]),
         "errors": [f"markets: {e}" for e in errors],
     }

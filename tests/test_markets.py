@@ -137,6 +137,19 @@ class InstrumentTests(unittest.TestCase):
         self.assertEqual(len(out["points"]), 3)
         self.assertTrue(all(p["kind"] == "hourly" for p in out["points"]))
 
+    def test_empty_instrument_says_why(self):
+        thin = above_event([(80, 0.5), (82, 0.5)], CLOSE)   # two strikes: not enough for a distribution
+        none = build_instrument(self.cfg, {}, self.quotes(), NOW)
+        self.assertIn("no open contracts", none["why_empty"])
+        some = build_instrument(self.cfg, {"KXWTI": [thin]}, self.quotes(), NOW)
+        self.assertEqual(some["points"], [])
+        self.assertIn("tightly enough", some["why_empty"])
+
+    def test_thin_hourly_ladders_are_left_out(self):
+        thin = above_event([(80, 0.9), (82, 0.5), (84, 0.1)], NOW + timedelta(hours=2), "KXWTIH-1")
+        out = build_instrument(self.cfg, {"KXWTIH": [thin], "KXWTI": [above_event(LADDER, CLOSE)]}, self.quotes(), NOW)
+        self.assertEqual([p["kind"] for p in out["points"]], ["daily"])
+
     def test_build_markets_survives_outages(self):
         class Down:
             def open_events_with_markets(self, s):
@@ -144,7 +157,8 @@ class InstrumentTests(unittest.TestCase):
         def no_prices(sym):
             raise OSError("yahoo down")
         m = build_markets(Down(), NOW, fetch=no_prices)
-        self.assertEqual(m["instruments"], [])
+        self.assertEqual(m["with_data"], 0)
+        self.assertTrue(all(i["points"] == [] and i["why_empty"] for i in m["instruments"]))
         self.assertTrue(all(e.startswith("markets:") for e in m["errors"]))
 
 
