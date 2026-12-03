@@ -516,7 +516,7 @@ footer { color: var(--text-muted); font-size: 12px; margin-top: 8px; }
     <div id="mk-banner"></div>
     <section class="kpis" id="mk-kpis" aria-label="Markets summary"></section>
     <div id="mk-groups"></div>
-    <p class="note">Kalshi lists "above X" ladders and "between X and Y" range sets on each of these prices, from the next hour to the end of next year. Each is read as a probability distribution for the price at that close: the median, the 10–90% range (the bar; the line marks today's price) and the chance the price finishes above where it trades now. Range sets keep only buckets with a spread of 10¢ or less and need those buckets to carry 80% of the probability; ladders need 3+ such strikes. <strong>1σ move</strong> is the 10–90% width ÷ 2.56, as a share of the price. <strong>Implied vol</strong> annualizes it over weekdays (÷ √(days/252)) so it can sit beside the market's own gauge (VIX, VXN, OVX, GVZ), and is shown only for horizons of a day or more with a confident ladder. <strong>Skew</strong> is positive when the downside tail is longer than the upside tail. Prices come from Yahoo Finance's public chart data (futures for oil, gold, silver, gas and copper), so they can differ slightly from the index or contract Kalshi settles on; a "stale" tag means the market is closed.</p>
+    <p class="note">Kalshi lists "above X" ladders and "between X and Y" range sets on each of these prices, from the next hour to the end of next year. Each is read as a probability distribution for the price at that close: the median, the 10–90% range (the bar; the line marks today's price) and the chance the price finishes above where it trades now. Range sets keep only buckets with a spread of 10¢ or less and need those buckets to carry 80% of the probability; ladders need 3+ such strikes. <strong>1σ move</strong> is the 10–90% width ÷ 2.56, as a share of Kalshi's median. <strong>Implied vol</strong> annualizes it over weekdays (÷ √(days/252)) so it can sit beside the market's own gauge (VIX, VXN, OVX, GVZ), and is shown only for horizons of a day or more with a confident ladder. <strong>Skew</strong> is positive when the downside tail is longer than the upside tail. Prices come from Yahoo Finance's public chart data. The S&amp;P 500, Nasdaq-100, WTI and currencies are compared row by row; Brent, gold, silver, natural gas and copper settle on Pyth's 24/7 indexes, which Yahoo doesn't carry, so their futures price is shown for reference only. Volatility is measured against Kalshi's own median, so it needs no outside price, and is set beside a gauge only for horizons of a week or more. A "stale" tag means the market is closed.</p>
   </div>
 
   <footer id="footer">Data: Kalshi public market-data API. Not investment advice.</footer>
@@ -1343,25 +1343,30 @@ footer { color: var(--text-muted); font-size: 12px; margin-top: 8px; }
   const skewCell = (k) => k == null ? `<span class="flat">—</span>`
     : `<span title="Positive: the downside tail is longer than the upside tail (the market leans toward bigger falls than rises). Negative: the opposite.">${k > 0 ? "+" : k < 0 ? "−" : ""}${Math.abs(k).toFixed(2)}</span><div class="liq">${k > 0.15 ? "downside tail" : k < -0.15 ? "upside tail" : "balanced"}</div>`;
 
+  // Contracts that closed after the scan ran are hidden: the page can be hours older than the hourly ones.
+  const livePoints = (i) => i.points.filter((p) => new Date(p.close).getTime() > Date.now());
+
   function emptyCard(i) {
     const sp = i.spot;
     return `<section class="card mk-card mk-empty" aria-label="${esc(i.label)}"><div class="mk-head"><h2>${esc(i.label)}</h2>
       ${sp ? `<span class="px">${mkNum(sp.price, i.decimals, i.unit)}</span>${mkMove(sp.change_pct)}` : ""}
-      <span class="vol">No distribution right now</span></div><p class="note" style="padding-top:10px">${esc(i.why_empty || "")}</p></section>`;
+      <span class="vol">No distribution right now</span></div><p class="note" style="padding-top:10px">${esc(i.points.length ? "Every contract in this scan has closed since it ran. The next scan will list the new ones." : i.why_empty || "")}</p></section>`;
   }
 
   function instCard(i) {
-    if (!i.points.length) return emptyCard(i);
-    const sp = i.spot, dec = i.decimals, u = i.unit, iv = i.implied_vol;
+    const pts = livePoints(i);
+    if (!pts.length) return emptyCard(i);
+    const sp = i.spot, dec = i.decimals, u = i.unit, iv = i.implied_vol, cmp = i.compared !== false;
     const stale = sp && sp.stale ? ` <span class="tag-thin" title="Last trade ${esc(new Date(sp.price_at).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" }))}, ${sp.age_hours}h before this scan: ${esc(sp.stale_reason)}. The gaps below are measured against that last price.">stale · ${esc(sp.stale_reason)}</span>` : "";
-    const volTxt = iv ? `Kalshi implies <b>${iv.ann_vol.toFixed(1)}%</b> annualized vol to ${esc(new Date(iv.close).toLocaleDateString(undefined, { month: "short", day: "numeric" }))}${iv.gauge ? ` vs ${esc(i.gauge.label)} <b>${iv.gauge.price.toFixed(1)}</b> (<span class="${iv.gap > 0 ? "up" : "down"}">${iv.gap > 0 ? "+" : "−"}${Math.abs(iv.gap).toFixed(1)} pts</span>)` : ""}` : "";
-    const rows = i.points.map((p) => {
+    const volTxt = iv ? `Kalshi implies <b>${iv.ann_vol.toFixed(1)}%</b> annualized vol to ${esc(new Date(iv.close).toLocaleDateString(undefined, { month: "short", day: "numeric" }))}${iv.gauge ? ` vs ${esc(i.gauge.label)} <b>${iv.gauge.price.toFixed(1)}</b> (<span class="${iv.gap > 0 ? "up" : "down"}">${iv.gap > 0 ? "+" : "−"}${Math.abs(iv.gap).toFixed(1)} pts</span>)`
+      : i.gauge ? ` <span class="flat" title="${esc(i.gauge.label)} looks about 30 days ahead; Kalshi's longest liquid horizon here is under a week, so the two aren't comparable">· too short to compare with ${esc(i.gauge.label)}</span>` : ""}` : "";
+    const rows = pts.map((p) => {
       const c = p.change_24h, thin = p.low_confidence ? ` <span class="tag-thin" title="Few liquid strikes, or much of the probability falls outside them. Treat as rough.">thin</span>` : "";
       return `<tr>
         <td><a href="https://kalshi.com/markets/${esc(p.event_ticker.split("-")[0].toLowerCase())}" target="_blank" rel="noopener" title="${esc(p.title)}">${esc(mkWhen(p))}</a><div class="kind">${esc(p.kind)}<span class="tk"> · ${esc(p.event_ticker)}</span></div></td>
-        <td class="bar">${rangeBar(p, sp ? sp.price : null, dec, u)}<div class="liq">10–90% ${mkNum(p.p10, dec, u)} – ${mkNum(p.p90, dec, u)}</div></td>
+        <td class="bar">${rangeBar(p, sp && cmp ? sp.price : null, dec, u)}<div class="liq">10–90% ${mkNum(p.p10, dec, u)} – ${mkNum(p.p90, dec, u)}</div></td>
         <td class="num"><b>${mkNum(p.median, dec, u)}</b>${thin}</td>
-        <td class="num">${p.spot_gap_pct == null ? `<span class="flat">—</span>` : `<span class="${p.spot_gap_pct > 0 ? "up" : "down"}" title="Kalshi's median against the last price">${mkPct(p.spot_gap_pct)}</span>`}</td>
+        <td class="num">${p.spot_gap_pct == null ? `<span class="flat" title="${cmp ? "No price in this scan" : "Kalshi settles on a different price; not compared"}">—</span>` : `<span class="${p.spot_gap_pct > 0 ? "up" : "down"}" title="Kalshi's median against the last price">${mkPct(p.spot_gap_pct)}</span>`}</td>
         <td class="num">${p.prob_above_spot == null ? `<span class="flat">—</span>` : `<span title="Chance the price finishes above where it trades now">${(p.prob_above_spot * 100).toFixed(0)}%</span>`}</td>
         <td class="num">${p.sigma_pct == null ? `<span class="flat">—</span>` : `±${p.sigma_pct.toFixed(2)}%`}</td>
         <td class="num">${p.ann_vol == null ? `<span class="flat" title="Shown for horizons of a day or more with a confident ladder">—</span>` : p.ann_vol.toFixed(1) + "%"}</td>
@@ -1371,29 +1376,32 @@ footer { color: var(--text-muted); font-size: 12px; margin-top: 8px; }
     }).join("");
     return `<section class="card mk-card" aria-label="${esc(i.label)}">
       <div class="mk-head"><h2>${esc(i.label)}</h2>
-        ${sp ? `<span class="px">${mkNum(sp.price, dec, u)}</span>${mkMove(sp.change_pct)}${stale}` : `<span class="flat" title="Yahoo Finance had no price for ${esc(i.symbol)} in this scan">no price</span>`}
+        ${sp ? `<span class="px"${cmp ? "" : ` title="Futures price, for reference: Kalshi settles on ${esc(i.settles)}"`}>${mkNum(sp.price, dec, u)}</span>${mkMove(sp.change_pct)}${cmp ? "" : ` <span class="flat" style="font-size:12px">futures, for reference</span>`}${stale}` : `<span class="flat" title="Yahoo Finance had no price for ${esc(i.symbol)} in this scan">no price</span>`}
         <span class="vol">${volTxt}</span></div>
+      ${cmp ? "" : `<p class="note" style="padding:8px 16px 0">Kalshi settles on ${esc(i.settles)}, which rolls futures on its own schedule and can sit a few percent away from the futures price above. Rows aren't measured against that price, so "vs price" and "P(above now)" are left blank.</p>`}
       <div class="scroll"><table class="mk-table"><thead><tr><th>Closes</th><th class="bar">Kalshi range · price now</th><th class="num">Median</th><th class="num">vs price</th><th class="num">P(above now)</th><th class="num">1σ move</th><th class="num">Implied vol</th><th class="num">Skew</th><th class="num">Median 24h</th><th class="num">24h vol</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
   }
 
   function renderMarkets() {
     const m = state.data && state.data.markets;
-    $("#mk-count").textContent = m ? m.instruments.filter((i) => i.points.length).length : "";
+    $("#mk-count").textContent = m ? m.instruments.filter((i) => livePoints(i).length).length : "";
     if (!m) {
       $("#mk-banner").innerHTML = `<div class="empty"><strong>No markets data in this scan</strong>Markets are skipped with <code>--series</code> or <code>--no-markets</code>. Run a full scan to include them.</div>`;
       $("#mk-kpis").innerHTML = ""; $("#mk-groups").innerHTML = "";
       return;
     }
-    const all = m.instruments, items = all.filter((i) => i.points.length), idle = all.filter((i) => !i.points.length);
+    const all = m.instruments, items = all.filter((i) => livePoints(i).length), idle = all.filter((i) => !livePoints(i).length);
     $("#mk-count").textContent = items.length;
     const withSpot = items.filter((i) => i.spot);
     const warn = (head, detail) => `<div class="banner review"><span class="icon">⚠️</span><div><div class="headline">${head}</div><div class="detail">${detail}</div></div></div>`;
     const stale = items.filter((i) => i.spot && i.spot.stale), reasons = [...new Set(stale.map((i) => i.spot.stale_reason))];
-    $("#mk-banner").innerHTML = (!withSpot.length ? warn("Prices unavailable", "Yahoo Finance couldn't be reached in this scan, so Kalshi's distributions are shown without today's price. Gaps, odds of finishing higher and implied volatility need it.") : "")
+    const ageH = (Date.now() - new Date(state.data.generated_at)) / 3.6e6;
+    const oldScan = ageH > 2 ? warn(`This scan is ${ageH < 48 ? Math.round(ageH) + " hours" : Math.round(ageH / 24) + " days"} old`, "The site rescans on GitHub's schedule, which can run hours late. Contracts that have closed since are hidden, and prices and odds are as of the scan. Press Refresh to look for a newer one.") : "";
+    $("#mk-banner").innerHTML = oldScan + (!withSpot.length ? warn("Prices unavailable", "Yahoo Finance couldn't be reached in this scan, so Kalshi's distributions are shown without today's price. Gaps, odds of finishing higher and implied volatility need it.") : "")
       + (stale.length && stale.length * 2 >= withSpot.length ? warn("Prices are stale", `${stale.length} of ${withSpot.length} prices haven't traded recently: ${esc(reasons.join("; "))}. Gaps against the price are measured from the last close.`) : "");
     const spx = items.find((i) => i.key === "spx"), ivs = items.filter((i) => i.implied_vol && i.implied_vol.gauge);
     const widest = ivs.slice().sort((a, b) => Math.abs(b.implied_vol.gap) - Math.abs(a.implied_vol.gap))[0];
-    const busiest = items.map((i) => [i, i.points.reduce((s, p) => s + p.volume_24h, 0)]).sort((a, b) => b[1] - a[1])[0];
+    const busiest = items.map((i) => [i, livePoints(i).reduce((s, p) => s + p.volume_24h, 0)]).sort((a, b) => b[1] - a[1])[0];
     const sv = spx && spx.implied_vol;
     $("#mk-kpis").innerHTML = [
       ["With a distribution", `${items.length} of ${all.length}`, idle.length ? `None readable right now: ${esc(idle.map((i) => i.label).join(", "))}` : "indices, commodities and currencies"],

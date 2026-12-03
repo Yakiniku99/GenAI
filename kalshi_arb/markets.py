@@ -37,6 +37,7 @@ Z80 = 1.2816              # a 10-90% range spans +-1.2816 standard deviations of
 STALE_AFTER = timedelta(hours=20)   # equity indices sit idle ~17.5h overnight, so only a longer gap counts on its own
 MIN_VOL_HOURS = 20        # shorter horizons say little about annual volatility (strike spacing dominates)
 MAX_VOL_DAYS = 120        # a vol gauge looks ~30 days ahead; compare against the horizon nearest to that
+MIN_GAUGE_DAYS = 7        # set beside a 30-day gauge only from about a week out; a day or two measures something else
 MAX_POINTS = 10           # horizons kept per instrument
 MAX_HOURLY = 3            # of which hourly contracts
 MIN_COVERAGE = 0.8        # liquid range buckets must carry this much of the probability
@@ -45,35 +46,47 @@ SPOT_MISMATCH = 0.25      # Kalshi median this far from spot: wrong reference, d
 RANGE_TYPES = ("between", "less", "greater")
 
 
-def inst(key, label, group, symbol, series, decimals=2, gauge=None, gauge_label="", unit=""):
+def inst(key, label, group, symbol, series, decimals=2, gauge=None, gauge_label="", unit="",
+         settles="", compare=True):
+    """compare=False: Kalshi settles on a different price from the one Yahoo
+    has (Pyth's 24/7 commodity indexes, which roll futures on their own
+    schedule), so the Yahoo price is shown for reference only and the rows are
+    not measured against it."""
     return {"key": key, "label": label, "group": group, "symbol": symbol, "series": series,
-            "decimals": decimals, "gauge": gauge, "gauge_label": gauge_label, "unit": unit}
+            "decimals": decimals, "gauge": gauge, "gauge_label": gauge_label, "unit": unit,
+            "settles": settles, "compare": compare}
 
 
 # series: (Kalshi series ticker, how often it lists)
 INSTRUMENTS = (
     inst("spx", "S&P 500", "Equity indices", "^GSPC",
-         [("KXINXU", "hourly"), ("KXINX", "daily"), ("KXINXY", "year-end")], 0, "^VIX", "VIX"),
+         [("KXINXU", "hourly"), ("KXINX", "daily"), ("KXINXY", "year-end")], 0, "^VIX", "VIX",
+         settles="the S&P 500 index"),
     inst("ndx", "Nasdaq-100", "Equity indices", "^NDX",
-         [("KXNASDAQ100U", "hourly"), ("KXNASDAQ100", "daily"), ("KXNASDAQ100Y", "year-end")], 0, "^VXN", "VXN"),
+         [("KXNASDAQ100U", "hourly"), ("KXNASDAQ100", "daily"), ("KXNASDAQ100Y", "year-end")], 0, "^VXN", "VXN",
+         settles="the Nasdaq-100 index"),
     inst("wti", "WTI crude oil", "Commodities", "CL=F",
-         [("KXWTIH", "hourly"), ("KXWTI", "daily"), ("KXWTIW", "weekly")], 2, "^OVX", "OVX", "$"),
+         [("KXWTIH", "hourly"), ("KXWTI", "daily"), ("KXWTIW", "weekly")], 2, "^OVX", "OVX", "$",
+         settles="front-month WTI futures (ICE); the price shown is NYMEX's, which tracks it closely"),
     inst("brent", "Brent crude oil", "Commodities", "BZ=F",
-         [("KXBRENTD", "daily"), ("KXBRENTW", "weekly"), ("KXBRENTMON", "monthly")], 2, unit="$"),
+         [("KXBRENTD", "daily"), ("KXBRENTW", "weekly"), ("KXBRENTMON", "monthly")], 2, unit="$",
+         settles="Pyth's 24/7 Brent index", compare=False),
     inst("gold", "Gold", "Commodities", "GC=F",
          [("KXGOLDH", "hourly"), ("KXGOLDD", "daily"), ("KXGOLDW", "weekly"), ("KXGOLDMON", "monthly")], 0,
-         "^GVZ", "GVZ", "$"),
+         "^GVZ", "GVZ", "$", settles="Pyth's 24/7 one-ounce gold index", compare=False),
     inst("silver", "Silver", "Commodities", "SI=F",
          [("KXSILVERH", "hourly"), ("KXSILVERD", "daily"), ("KXSILVERW", "weekly"), ("KXSILVERMON", "monthly")],
-         2, unit="$"),
+         2, unit="$", settles="Pyth's 24/7 silver index", compare=False),
     inst("natgas", "Natural gas", "Commodities", "NG=F",
-         [("KXNATGASD", "daily"), ("KXNATGASW", "weekly"), ("KXNATGASMON", "monthly")], 3, unit="$"),
+         [("KXNATGASD", "daily"), ("KXNATGASW", "weekly"), ("KXNATGASMON", "monthly")], 3, unit="$",
+         settles="Pyth's 24/7 natural gas index", compare=False),
     inst("copper", "Copper", "Commodities", "HG=F",
-         [("KXCOPPERD", "daily"), ("KXCOPPERW", "weekly"), ("KXCOPPERMON", "monthly")], 3, unit="$"),
+         [("KXCOPPERD", "daily"), ("KXCOPPERW", "weekly"), ("KXCOPPERMON", "monthly")], 3, unit="$",
+         settles="Pyth's 24/7 copper index", compare=False),
     inst("eurusd", "EUR/USD", "Currencies", "EURUSD=X",
-         [("KXEURUSDH", "hourly"), ("KXEURUSD", "daily")], 4),
+         [("KXEURUSDH", "hourly"), ("KXEURUSD", "daily")], 4, settles="the EUR/USD spot rate"),
     inst("usdjpy", "USD/JPY", "Currencies", "JPY=X",
-         [("KXUSDJPYH", "hourly"), ("KXUSDJPY", "daily")], 2),
+         [("KXUSDJPYH", "hourly"), ("KXUSDJPY", "daily")], 2, settles="the USD/JPY spot rate"),
 )
 
 
@@ -213,6 +226,8 @@ def trading_days(start: datetime, end: datetime) -> float:
 
 
 def _point(event: dict, kind: str, dist: dict, spot: float | None, now: datetime) -> dict:
+    """spot: a price on the same thing Kalshi settles on, or None. Volatility
+    is measured against Kalshi's own median, so it needs no outside price."""
     close = event.get("strike_date") or min((m.get("close_time") or "" for m in event["markets"]
                                               if m.get("status") == "active"), default="")
     when = datetime.fromisoformat(close.replace("Z", "+00:00"))
@@ -231,26 +246,28 @@ def _point(event: dict, kind: str, dist: dict, spot: float | None, now: datetime
         "buckets": [[b["lo"], b["hi"], b["p"], b.get("p_prev")] for b in dist["buckets"]],
         "spot_gap_pct": None, "prob_above_spot": None, "sigma_pct": None, "ann_vol": None,
     }
-    if spot and abs(med / spot - 1) <= SPOT_MISMATCH:
-        pt["spot_gap_pct"] = round((med / spot - 1) * 100, 3)
-        pt["prob_above_spot"] = prob_above(dist["buckets"], spot)
-        pt["sigma_pct"] = round(sigma / spot * 100, 3)
+    if med > 0:
+        pt["sigma_pct"] = round(sigma / med * 100, 3)
         if hours >= MIN_VOL_HOURS and not dist["low_confidence"]:
             days = trading_days(now, when)
             if days >= MIN_VOL_HOURS / 24:
-                pt["ann_vol"] = round(sigma / spot * math.sqrt(252 / days) * 100, 2)
+                pt["ann_vol"] = round(sigma / med * math.sqrt(252 / days) * 100, 2)
+    if spot and abs(med / spot - 1) <= SPOT_MISMATCH:
+        pt["spot_gap_pct"] = round((med / spot - 1) * 100, 3)
+        pt["prob_above_spot"] = prob_above(dist["buckets"], spot)
     return pt
 
 
 def implied_vol(points: list[dict], gauge: dict | None) -> dict | None:
     """The annualized volatility from the horizon closest to a month out,
-    beside the market's own gauge."""
+    beside the market's own gauge when that horizon is long enough to compare
+    with a 30-day gauge."""
     pool = [p for p in points if p["ann_vol"] is not None and p["hours"] <= MAX_VOL_DAYS * 24]
     if not pool:
         return None
     p = min(pool, key=lambda q: abs(q["hours"] - 30 * 24))
     out = {"ann_vol": p["ann_vol"], "event_ticker": p["event_ticker"], "close": p["close"], "hours": p["hours"]}
-    if gauge:
+    if gauge and p["hours"] >= MIN_GAUGE_DAYS * 24:
         out["gauge"] = gauge
         out["gap"] = round(p["ann_vol"] - gauge["price"], 2)
     return out
@@ -272,7 +289,7 @@ def build_instrument(cfg: dict, events_by_series: dict[str, list[dict]], quotes:
             listed += 1
             dist = event_distribution(e)
             if dist and dist["p90"] > dist["p10"]:   # equal quantiles: the strikes are too coarse to say anything
-                pt = _point(e, kind, dist, spot["price"] if spot else None, now)
+                pt = _point(e, kind, dist, spot["price"] if spot and cfg["compare"] else None, now)
                 if kind == "hourly" and pt["low_confidence"]:
                     continue   # an hour-ahead ladder with few tight strikes says nothing useful
                 points.append(pt)
@@ -290,6 +307,7 @@ def build_instrument(cfg: dict, events_by_series: dict[str, list[dict]], quotes:
          "stale": gauge["stale"], "change_pct": gauge["change_pct"]} if gauge else None
     return {"key": cfg["key"], "label": cfg["label"], "group": cfg["group"], "symbol": cfg["symbol"],
             "decimals": cfg["decimals"], "unit": cfg["unit"], "spot": spot, "gauge": g,
+            "settles": cfg["settles"], "compared": cfg["compare"],
             "implied_vol": implied_vol(kept, g), "points": kept, "listed": listed,
             "why_empty": None if kept else (
                 "Kalshi has no open contracts on this right now." if not listed else

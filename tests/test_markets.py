@@ -104,14 +104,16 @@ class QuoteTests(unittest.TestCase):
 
 class InstrumentTests(unittest.TestCase):
     cfg = {"key": "wti", "label": "WTI", "group": "Commodities", "symbol": "CL=F", "gauge": "^OVX", "gauge_label": "OVX",
-           "decimals": 2, "unit": "$", "series": [("KXWTI", "daily"), ("KXWTIH", "hourly")]}
+           "decimals": 2, "unit": "$", "series": [("KXWTI", "daily"), ("KXWTIH", "hourly")],
+           "settles": "WTI futures", "compare": True}
 
     def quotes(self, spot=84.0):
         q = lambda s, p: {"symbol": s, "price": p, "change_pct": 1.0, "stale": False}
         return {"CL=F": q("CL=F", spot), "^OVX": q("^OVX", 40.0)}
 
     def test_metrics_against_spot(self):
-        out = build_instrument(self.cfg, {"KXWTI": [above_event(LADDER, CLOSE)]}, self.quotes(83.0), NOW)
+        far = NOW + timedelta(days=14)   # long enough to set beside a 30-day gauge
+        out = build_instrument(self.cfg, {"KXWTI": [above_event(LADDER, far)]}, self.quotes(83.0), NOW)
         p = out["points"][0]
         self.assertAlmostEqual(p["spot_gap_pct"], (84 / 83 - 1) * 100, delta=0.3)
         self.assertGreater(p["prob_above_spot"], 0.5)
@@ -123,12 +125,28 @@ class InstrumentTests(unittest.TestCase):
     def test_mismatched_spot_is_not_compared(self):
         out = build_instrument(self.cfg, {"KXWTI": [above_event(LADDER, CLOSE)]}, self.quotes(300.0), NOW)
         self.assertIsNone(out["points"][0]["spot_gap_pct"])
-        self.assertIsNone(out["implied_vol"])
+        self.assertIsNotNone(out["points"][0]["ann_vol"])   # volatility comes from Kalshi's own median
+
+    def test_short_horizons_are_not_set_beside_a_30_day_gauge(self):
+        out = build_instrument(self.cfg, {"KXWTI": [above_event(LADDER, CLOSE)]}, self.quotes(), NOW)   # 3 days out
+        self.assertIsNotNone(out["implied_vol"])
+        self.assertNotIn("gauge", out["implied_vol"])
+
+    def test_instruments_that_settle_elsewhere_are_not_compared(self):
+        cfg = {**self.cfg, "compare": False, "settles": "Pyth's 24/7 Brent index"}
+        out = build_instrument(cfg, {"KXWTI": [above_event(LADDER, CLOSE)]}, self.quotes(83.0), NOW)
+        p = out["points"][0]
+        self.assertIsNone(p["spot_gap_pct"])
+        self.assertIsNone(p["prob_above_spot"])
+        self.assertIsNotNone(p["sigma_pct"])
+        self.assertIsNotNone(out["spot"])   # still shown, for reference
+        self.assertFalse(out["compared"])
 
     def test_no_spot_still_shows_the_distribution(self):
         out = build_instrument(self.cfg, {"KXWTI": [above_event(LADDER, CLOSE)]}, {}, NOW)
         self.assertEqual(len(out["points"]), 1)
         self.assertIsNone(out["points"][0]["prob_above_spot"])
+        self.assertIsNotNone(out["points"][0]["ann_vol"])
 
     def test_past_events_and_extra_hourly_ones_are_dropped(self):
         past = above_event(LADDER, NOW - timedelta(hours=1), "KXWTI-OLD")
