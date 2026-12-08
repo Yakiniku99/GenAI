@@ -61,6 +61,14 @@ class SummaryTests(unittest.TestCase):
         it = summarize_event(event(markets=ms))
         self.assertGreaterEqual(it["dist"]["p10"], 0)
 
+    def test_median_below_lowest_usable_strike_is_dropped(self):
+        # Tesla Semi: ~90% sits below the first usable strike (1,000), so no forecast.
+        ms = [rung(0, 0.81, 0.93), rung(1000, 0.08, 0.10), rung(5000, 0.02, 0.05),
+              rung(10000, 0.00, 0.02), rung(15000, 0.02, 0.04), rung(20000, 0.02, 0.04)]
+        for m in ms:
+            m["yes_sub_title"] = f"Above {m['floor_strike']}"
+        self.assertIsNone(summarize_event(event(markets=ms)))
+
     def test_tiers(self):
         self.assertEqual([tier_of(n) for n in (100, 1500, 5000)], ["low", "medium", "high"])
 

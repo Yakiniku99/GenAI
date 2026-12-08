@@ -105,6 +105,10 @@ def summarize_event(ev: dict) -> dict | None:
     dist = _dist_pair(ladder, False, 1.0)
     if not dist:
         return None
+    if dist["median"] < min(_f(m.get("floor_strike")) for m in usable):
+        # The market's middle sits below every usable strike, so the ladder can't
+        # say where: the median would be a made-up 0, not a forecast.
+        return None
     company = _COMPANY.match(ladder[0].get("title") or "")
     if not company:   # not "Will <company> report ...": not a figure the company reports
         return None
